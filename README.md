@@ -35,7 +35,10 @@ Upgrading from 2.x: see the migration notes in [CHANGELOG.md](CHANGELOG.md).
 ### features
 
 * thread_priority : allow setting thread priority via `thread-priority` crate
-* drop : active auto waiting for thread to finish before dropping (ignore wait error)
+* drop : when dropped, also wait for the thread to finish (blocking, ignore wait error)
+
+When a `SingletonThread` is dropped, its thread always stops looping (a pending delayed run is cancelled) and ends after its current run.
+Without the `drop` feature the drop does not block; with it, the drop waits for the thread to finish.
 
 ## Example Usage
 

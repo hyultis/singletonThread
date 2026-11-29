@@ -250,3 +250,23 @@ fn relaunch_after_panic() {
 	wait_until(Duration::from_secs(5), || count.load(Ordering::SeqCst) == 2);
 	testThread.wait().unwrap();
 }
+
+#[test]
+fn drop_stops_loop() {
+	let count = Arc::new(AtomicU32::new(0));
+	let countInThread = count.clone();
+	let mut testThread = SingletonThread::new(move || {
+		countInThread.fetch_add(1, Ordering::SeqCst);
+	});
+	testThread.duration_set(Duration::from_millis(1));
+	testThread.loop_set(true);
+	assert!(testThread.thread_launch());
+	wait_until(Duration::from_secs(5), || count.load(Ordering::SeqCst) >= 3);
+
+	drop(testThread);
+	// without the "drop" feature the thread may still end its current run
+	sleep(Duration::from_millis(50));
+	let afterDrop = count.load(Ordering::SeqCst);
+	sleep(Duration::from_millis(100));
+	assert_eq!(count.load(Ordering::SeqCst), afterDrop);
+}

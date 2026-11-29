@@ -226,12 +226,19 @@ impl Drop for PanicGuard
 	}
 }
 
-#[cfg(feature = "drop")]
-/// when dropped, the thread is stopped and waited for completion
-/// only if the feature "drop" is enabled
+/// when dropped, the thread stops looping (a pending delayed run is cancelled):
+/// it ends after its current run.
+/// with the feature "drop", the drop also waits for the thread to finish (ignoring wait error)
 impl Drop for SingletonThread
 {
 	fn drop(&mut self) {
-		let _ = self.wait();
+		#[cfg(feature = "drop")]
+		{
+			let _ = self.wait();
+		}
+		#[cfg(not(feature = "drop"))]
+		{
+			self.loop_set(false);
+		}
 	}
 }
