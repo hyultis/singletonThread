@@ -2,6 +2,7 @@
 name = "singletonThread"
 version = "3.0.0"
 edition = "2024"
+rust-version = "1.97"
 authors = ["Hyultis <hyultis@gmail.com>"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -9,6 +10,7 @@ repository = "https://github.com/hyultis/singletonThread"
 keywords = ["singleton","thread"]
 categories = ["data-structures"]
 description = "thread in a singleton"
+include = ["/src/**", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
 
 [features]
 default = []

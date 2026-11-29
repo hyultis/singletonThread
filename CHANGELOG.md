@@ -5,7 +5,7 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
-## [3.0.0]
+## [3.0.0] — Unreleased
 
 ### Project
 - From this version on, development of this project is assisted by an AI agent (Claude Code), under the maintainer's review.

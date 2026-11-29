@@ -2,3 +2,4 @@
 /.idea/
 /SingletonThread.iml
 /ia_workflows/
+__pycache__/
