@@ -1,3 +1,86 @@
+//! Run a user function on a thread following the singleton pattern: at most one
+//! execution at a time, a new run can only start once the previous one is finished.
+//!
+//! # Launch once
+//!
+//! ```
+//! use singletonThread::SingletonThread;
+//!
+//! let mut runs = 0;
+//! let mut worker = SingletonThread::new(move || {
+//!     runs += 1;
+//!     println!("run {runs}");
+//! });
+//!
+//! assert!(worker.thread_launch());
+//! // already running: refused (unless the run is already over)
+//! worker.thread_launch();
+//! worker.wait().unwrap();
+//! ```
+//!
+//! # Loop with a frame rate, then stop
+//!
+//! ```
+//! use std::sync::Arc;
+//! use std::sync::atomic::{AtomicU32, Ordering};
+//! use std::thread::sleep;
+//! use std::time::Duration;
+//! use singletonThread::SingletonThread;
+//!
+//! let frames = Arc::new(AtomicU32::new(0));
+//! let frames_in_thread = frames.clone();
+//! let mut worker = SingletonThread::new(move || {
+//!     frames_in_thread.fetch_add(1, Ordering::SeqCst);
+//! });
+//! worker.duration_setFPS(100); // at most one run every 10 ms
+//! worker.loop_set(true);
+//! worker.thread_launch();
+//!
+//! sleep(Duration::from_millis(50));
+//! worker.wait().unwrap(); // stops the loop after the current run
+//! assert!(frames.load(Ordering::SeqCst) >= 1);
+//! ```
+//!
+//! # Delayed run and filter
+//!
+//! `thread_launch_delayable()` marks one extra run when the thread is busy, and the
+//! filter given to `newFiltered()` decides if a launch is allowed.
+//!
+//! ```
+//! use std::sync::Arc;
+//! use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+//! use std::thread::sleep;
+//! use std::time::Duration;
+//! use singletonThread::SingletonThread;
+//!
+//! let runs = Arc::new(AtomicU32::new(0));
+//! let runs_in_thread = runs.clone();
+//! let enabled = Arc::new(AtomicBool::new(true));
+//! let enabled_in_filter = enabled.clone();
+//! let mut worker = SingletonThread::newFiltered(move || {
+//!     sleep(Duration::from_millis(20));
+//!     runs_in_thread.fetch_add(1, Ordering::SeqCst);
+//! }, move || enabled_in_filter.load(Ordering::SeqCst));
+//!
+//! assert!(worker.thread_launch());
+//! // busy: one extra run is marked, a second call does not stack
+//! assert!(!worker.thread_launch_delayable());
+//! assert!(!worker.thread_launch_delayable());
+//! while runs.load(Ordering::SeqCst) < 2 { sleep(Duration::from_millis(1)); }
+//! worker.wait().unwrap();
+//! assert_eq!(runs.load(Ordering::SeqCst), 2);
+//!
+//! // the filter refuses: nothing is launched
+//! enabled.store(false, Ordering::SeqCst);
+//! assert!(!worker.thread_launch());
+//! ```
+//!
+//! # Features
+//!
+//! - `thread_priority`: `SingletonThread::thread_setPriority()` through the `thread-priority` crate.
+//! - `drop`: dropping a `SingletonThread` also waits for its thread to finish
+//!   (without it, the drop only stops the loop and does not block).
+
 #![allow(non_snake_case)]
 #![allow(unused_parens)]
 
@@ -16,9 +99,17 @@ use thread_priority::{ThreadPriority, ThreadPriorityValue};
 use crate::r#loop::{Loop, LoopState};
 use crate::thread::Thread;
 
+// compile and run the README example with the doc-tests
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 type MainFn = Box<dyn FnMut() + Send + 'static>;
 type FilterFn = Box<dyn FnMut() -> bool + Send + 'static>;
 
+/// Runs a user function on a thread, with at most one execution at a time.
+///
+/// See the crate documentation for examples.
 pub struct SingletonThread
 {
 	_thread: Option<JoinHandle<()>>,
@@ -41,8 +132,8 @@ impl SingletonThread
 	}
 
 	/// create a new singletonThread with a filter.
-	/// filter is run each time, after testing if the thread is running or not,
-	/// filter must return true if the thread can be launched, or false if not
+	/// the filter is called on each launch attempt, only when the thread is not running;
+	/// it must return true if the thread can be launched, or false if not
 	pub fn newFiltered(mainFn: impl FnMut() + Send + 'static, filterFn: impl FnMut() -> bool + Send + 'static) -> Self
 	{
 		return SingletonThread {
@@ -57,22 +148,24 @@ impl SingletonThread
 		};
 	}
 
-	/// try to launch a new run, check if not running AND the filter function return true
-	/// return if the thread have been launched
+	/// try to launch a new run: launched only if the thread is not running AND the filter returns true
+	/// return if the thread has been launched
 	pub fn thread_launch(&mut self) -> bool
 	{
 		return self.internal_thread_launch(false);
 	}
 
-	/// try to launch a new run, check if not running, AND the filter function returns true
-	/// if it cannot be launched immediately, mark the class to run another time after the current one. can only mark one time.
-	/// return if the thread have been launched immediately
+	/// same as `thread_launch()`, but if the thread is running, mark the singleton to run one more time
+	/// after the current run (does not stack: several calls during a run give one extra run).
+	/// if the thread is not running and the filter refuses, nothing is marked.
+	/// return if the thread has been launched immediately
 	pub fn thread_launch_delayable(&mut self) -> bool
 	{
 		return self.internal_thread_launch(true);
 	}
 
-	/// minimum duration before another run can occur, default 1ns
+	/// minimum duration of a run, default 1ns: if the function ends earlier, the thread waits
+	/// before looping or ending, so no new run can start before this duration
 	pub fn duration_set(&mut self, duration: Duration)
 	{
 		*self._durationmin.lock() = duration;
@@ -86,8 +179,8 @@ impl SingletonThread
 		*self._durationmin.lock() = Duration::from_nanos(durationnanos);
 	}
 
-	/// define if the thread auto relaunch himself (technically it just use the same thread)
-	/// set to false if you want to stop a looped thread that running.
+	/// define if the thread runs the function again and again (it reuses the same thread).
+	/// set to false to stop a looping thread after its current run (this also cancels a pending delayed run).
 	pub fn loop_set(&mut self, canLoop: bool)
 	{
 		self._loop.lock().mode = canLoop.into();
@@ -113,8 +206,8 @@ impl SingletonThread
 		self._threadPriority = priority;
 	}
 
-	/// set the thread to stop looping
-	/// wait the thread is stopped
+	/// stop looping (cancelling a pending delayed run) and wait for the thread to finish.
+	/// return `Err` if the user function panicked in that thread
 	pub fn wait(&mut self) -> std::thread::Result<()> {
 		self.loop_set(false);
 
