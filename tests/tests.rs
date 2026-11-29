@@ -2,12 +2,12 @@
 #![allow(unused_parens)]
 
 use std::sync::Arc;
-#[cfg(feature = "thread-priority")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use parking_lot::RwLock;
-#[cfg(feature = "thread-priority")]
+#[cfg(feature = "thread_priority")]
 use thread_priority::ThreadPriority;
 use singletonThread::SingletonThread;
 
@@ -68,7 +68,7 @@ fn delayed() {
 	
 	let starttime = Instant::now();
 	testThread.thread_launch();
-	testThread.thread_launch_delayabe();
+	testThread.thread_launch_delayable();
 	
 	while(*state.read()<2)
 	{
@@ -79,7 +79,102 @@ fn delayed() {
 	assert_eq!(*state.read(), 2);
 }
 
-#[cfg(feature = "thread-priority")]
+/// wait until `cond` is true, fail the test after `timeout`
+fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool)
+{
+	let start = Instant::now();
+	while (!cond())
+	{
+		assert!(start.elapsed() < timeout, "condition not reached in {:?}", timeout);
+		sleep(Duration::from_micros(50));
+	}
+}
+
+#[test]
+fn fnmut_not_sync() {
+	// Cell is Send but not Sync: accepted since 3.0
+	let localCounter = Cell::new(0u32);
+	let shared = Arc::new(AtomicU32::new(0));
+	let sharedInThread = shared.clone();
+	let filterCalls = Cell::new(0u32);
+	let mut testThread = SingletonThread::newFiltered(move || {
+		localCounter.set(localCounter.get() + 1);
+		sharedInThread.store(localCounter.get(), Ordering::SeqCst);
+	}, move || {
+		filterCalls.set(filterCalls.get() + 1);
+		true
+	});
+
+	for expected in 1..=3
+	{
+		wait_until(Duration::from_secs(5), || testThread.thread_launch());
+		wait_until(Duration::from_secs(5), || shared.load(Ordering::SeqCst) == expected);
+	}
+	testThread.wait().unwrap();
+	assert_eq!(shared.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn send_and_sync() {
+	fn assert_send_sync<T: Send + Sync>() {}
+	assert_send_sync::<SingletonThread>();
+}
+
+#[test]
+fn name() {
+	let mut testThread = SingletonThread::new(|| {});
+	assert_eq!(testThread.thread_getName(), None);
+	testThread.thread_setName("worker");
+	assert_eq!(testThread.thread_getName(), Some("worker"));
+
+	let nameSeen = Arc::new(RwLock::new(None::<String>));
+	let nameSeenInThread = nameSeen.clone();
+	let mut namedThread = SingletonThread::new(move || {
+		*nameSeenInThread.write() = std::thread::current().name().map(str::to_string);
+	});
+	namedThread.thread_setName("worker");
+	assert!(namedThread.thread_launch());
+	namedThread.wait().unwrap();
+	assert_eq!(nameSeen.read().as_deref(), Some("worker"));
+}
+
+#[test]
+fn fps() {
+	let done = Arc::new(AtomicBool::new(false));
+	let doneInThread = done.clone();
+	let mut testThread = SingletonThread::new(move || {
+		doneInThread.store(true, Ordering::SeqCst);
+	});
+	// 0 is treated as 1 fps: the thread stays busy ~1 s after its run
+	testThread.duration_setFPS(0);
+	let start = Instant::now();
+	assert!(testThread.thread_launch());
+	testThread.wait().unwrap();
+	assert!(done.load(Ordering::SeqCst));
+	assert!(start.elapsed() >= Duration::from_millis(990));
+
+	// above the old u8 limit
+	testThread.duration_setFPS(1000);
+	let start = Instant::now();
+	assert!(testThread.thread_launch());
+	testThread.wait().unwrap();
+	assert!(start.elapsed() >= Duration::from_micros(990));
+	assert!(start.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn delayable_launches_when_idle() {
+	let count = Arc::new(AtomicU32::new(0));
+	let countInThread = count.clone();
+	let mut testThread = SingletonThread::new(move || {
+		countInThread.fetch_add(1, Ordering::SeqCst);
+	});
+	assert!(testThread.thread_launch_delayable());
+	testThread.wait().unwrap();
+	assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "thread_priority")]
 #[test]
 fn priority() {
 	let boolean = Arc::new(AtomicBool::new(false));

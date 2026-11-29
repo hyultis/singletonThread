@@ -4,26 +4,30 @@
 mod thread;
 mod r#loop;
 
-#[cfg(feature = "thread-priority")]
+#[cfg(feature = "thread_priority")]
 extern crate thread_priority;
 
 use std::sync::Arc;
 use std::thread::{sleep, JoinHandle};
 use std::time::{Duration, Instant};
 use parking_lot::Mutex;
-#[cfg(feature = "thread-priority")]
+#[cfg(feature = "thread_priority")]
 use thread_priority::{ThreadPriority, ThreadPriorityValue};
 use crate::r#loop::Loop;
 use crate::thread::Thread;
+
+type MainFn = Box<dyn FnMut() + Send + 'static>;
+type FilterFn = Box<dyn FnMut() -> bool + Send + 'static>;
 
 pub struct SingletonThread
 {
 	_thread: Option<JoinHandle<()>>,
 	_threadName: Option<String>,
-	#[cfg(feature = "thread-priority")]
+	#[cfg(feature = "thread_priority")]
 	_threadPriority: ThreadPriority,
-	_threadFunc: Arc<Mutex<Box<dyn FnMut() + Send + Sync + 'static>>>,
-	_filterPrefunc: Box<dyn FnMut() -> bool + Send + Sync + 'static>,
+	_threadFunc: Arc<Mutex<MainFn>>,
+	// the Mutex only keeps SingletonThread `Sync`; it is accessed through `get_mut()`, never locked
+	_filterPrefunc: Mutex<FilterFn>,
 	_durationmin: Arc<Mutex<Duration>>,
 	_loop: Arc<Mutex<Loop>>,
 }
@@ -31,55 +35,57 @@ pub struct SingletonThread
 impl SingletonThread
 {
 	/// create a new singletonThread
-	pub fn new(mainFn: impl Fn() + Send + Sync + 'static) -> Self
+	pub fn new(mainFn: impl FnMut() + Send + 'static) -> Self
 	{
 		return Self::newFiltered(mainFn,||{true});
 	}
-	
+
 	/// create a new singletonThread with a filter.
 	/// filter is run each time, after testing if the thread is running or not,
 	/// filter must return true if the thread can be launched, or false if not
-	pub fn newFiltered(mainFn: impl Fn() + Send + Sync + 'static, filterFn: impl Fn() -> bool + Send + Sync + 'static) -> Self
+	pub fn newFiltered(mainFn: impl FnMut() + Send + 'static, filterFn: impl FnMut() -> bool + Send + 'static) -> Self
 	{
 		return SingletonThread {
 			_thread: None,
 			_threadName: None,
-			#[cfg(feature = "thread-priority")]
+			#[cfg(feature = "thread_priority")]
 			_threadPriority: ThreadPriority::Crossplatform(ThreadPriorityValue::default()),
 			_threadFunc: Arc::new(Mutex::new(Box::new(mainFn))),
-			_filterPrefunc: Box::new(filterFn),
+			_filterPrefunc: Mutex::new(Box::new(filterFn)),
 			_durationmin: Arc::new(Mutex::new(Duration::from_nanos(1))),
 			_loop: Arc::new(Mutex::new(Loop::NO)),
 		};
 	}
-	
+
 	/// try to launch a new run, check if not running AND the filter function return true
 	/// return if the thread have been launched
 	pub fn thread_launch(&mut self) -> bool
 	{
 		return self.internal_thread_launch(false);
 	}
-	
+
 	/// try to launch a new run, check if not running, AND the filter function returns true
 	/// if it cannot be launched immediately, mark the class to run another time after the current one. can only mark one time.
-	pub fn thread_launch_delayabe(&mut self)
+	/// return if the thread have been launched immediately
+	pub fn thread_launch_delayable(&mut self) -> bool
 	{
-		self.internal_thread_launch(true);
+		return self.internal_thread_launch(true);
 	}
-	
+
 	/// minimum duration before another run can occur, default 1ns
 	pub fn duration_set(&mut self, duration: Duration)
 	{
 		*self._durationmin.lock() = duration;
 	}
-	
-	/// minimum duration before another run can occur from frame per second (60 fps = 16.666 ms), minimum 1 fps (1 ms)
-	pub fn duration_setFPS(&mut self, fps: u8)
+
+	/// minimum duration before another run can occur from frame per second (60 fps = 16.666 ms).
+	/// 0 is treated as 1 fps (1 s)
+	pub fn duration_setFPS(&mut self, fps: u32)
 	{
-		let durationmillis = 1000/fps.max(1) as u64;
-		*self._durationmin.lock() = Duration::from_millis(durationmillis);
+		let durationnanos = 1_000_000_000/fps.max(1) as u64;
+		*self._durationmin.lock() = Duration::from_nanos(durationnanos);
 	}
-	
+
 	/// define if the thread auto relaunch himself (technically it just use the same thread)
 	/// set to false if you want to stop a looped thread that running.
 	pub fn loop_set(&mut self, canLoop: bool)
@@ -95,13 +101,13 @@ impl SingletonThread
 	}
 
 	/// get the name of the thread
-	pub fn thread_getName(&mut self) -> &Option<String>
+	pub fn thread_getName(&self) -> Option<&str>
 	{
-		return &self._threadName;
+		return self._threadName.as_deref();
 	}
 
 	/// set the priority of the thread
-	#[cfg(feature = "thread-priority")]
+	#[cfg(feature = "thread_priority")]
 	pub fn thread_setPriority(&mut self, priority: ThreadPriority)
 	{
 		self._threadPriority = priority;
@@ -118,11 +124,11 @@ impl SingletonThread
 
 		return Ok(());
 	}
-	
+
 	////// PRIVATE
-	
-	
-	fn internal_thread_launch(&mut self,delayabe: bool) -> bool
+
+
+	fn internal_thread_launch(&mut self,delayable: bool) -> bool
 	{
 		let mut canLaunch = match &self._thread {
 			None => true,
@@ -130,16 +136,15 @@ impl SingletonThread
 				threadinfo.is_finished()
 			}
 		};
-		
+
 		if (canLaunch)
 		{
-			let tmp = &mut self._filterPrefunc;
-			canLaunch = tmp();
+			canLaunch = (self._filterPrefunc.get_mut())();
 		}
-		
+
 		if (!canLaunch)
 		{
-			if(delayabe)
+			if(delayable)
 			{
 				let mut tmp = self._loop.lock();
 				match *tmp
@@ -150,7 +155,7 @@ impl SingletonThread
 			}
 			return false;
 		}
-		
+
 		let arced = self._threadFunc.clone();
 		let arcloop = self._loop.clone();
 		let durationtowait = self._durationmin.clone();
@@ -161,7 +166,7 @@ impl SingletonThread
 
 		let mut innerthread = Thread::default();
 		innerthread.name_set(self._threadName.clone());
-		#[cfg(feature = "thread-priority")]
+		#[cfg(feature = "thread_priority")]
 		{
 			innerthread.priority_set(self._threadPriority);
 		}
@@ -170,11 +175,11 @@ impl SingletonThread
 			self._thread = Some(spawned);
 			return true;
 		}
-		
+
 		return false;
 	}
-	
-	fn InternalThreadFunc(arced: Arc<Mutex<Box<dyn FnMut() + Send + Sync>>>, arcloop: Arc<Mutex<Loop>>, durationtowait: Arc<Mutex<Duration>>)
+
+	fn InternalThreadFunc(arced: Arc<Mutex<MainFn>>, arcloop: Arc<Mutex<Loop>>, durationtowait: Arc<Mutex<Duration>>)
 	{
 		loop
 		{
@@ -183,14 +188,14 @@ impl SingletonThread
 				let tmp = &mut arced.lock();
 				tmp();
 			}
-			
+
 			let timeelapsed = instant.elapsed();
-			let durationtowait = durationtowait.lock().clone();
+			let durationtowait = *durationtowait.lock();
 			if(timeelapsed<durationtowait)
 			{
 				sleep(durationtowait - timeelapsed);
 			}
-			
+
 			let mut tmp = arcloop.lock();
 			match *tmp
 			{
