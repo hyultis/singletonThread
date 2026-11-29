@@ -22,11 +22,17 @@ fn simple() {
 	});
 	
 	let starttime = Instant::now();
-	while (*testdefault.read() < 15)
-	{
+	wait_until(Duration::from_secs(5), || {
+		// check before launching: a run increments before its thread is released
+		if (*testdefault.read() >= 15)
+		{
+			return true;
+		}
 		testThread.thread_launch();
-	}
-	
+		false
+	});
+	testThread.wait().unwrap();
+
 	println!("duration \"simple\" : {}us",starttime.elapsed().as_micros());
 	assert_eq!(*testdefault.read(), 15);
 }
@@ -46,12 +52,10 @@ fn looping() {
 	testThread.loop_set(true);
 	
 	let starttime = Instant::now();
-	testThread.thread_launch();
-	while (*testdefault.read() < 15)
-	{
-	}
-	// the thread is still running here, but it's out of scope for the test, so we stop it
-	testThread.loop_set(false);
+	assert!(testThread.thread_launch());
+	wait_until(Duration::from_secs(5), || *testdefault.read() >= 15);
+	// the thread is still looping here: stop it and wait for it
+	testThread.wait().unwrap();
 
 	println!("duration \"looping\" : {}us",starttime.elapsed().as_micros());
 	assert_eq!(*testdefault.read(), 15);
@@ -69,11 +73,10 @@ fn delayed() {
 	let starttime = Instant::now();
 	testThread.thread_launch();
 	testThread.thread_launch_delayable();
-	
-	while(*state.read()<2)
-	{
-		//println!("state : {}",state.read());
-	}
+
+	wait_until(Duration::from_secs(5), || *state.read() >= 2);
+	sleep(Duration::from_millis(10));
+	testThread.wait().unwrap();
 
 	println!("duration \"delayed\" : {}us",starttime.elapsed().as_micros());
 	assert_eq!(*state.read(), 2);
@@ -184,12 +187,12 @@ fn priority() {
 	});
 
 	testThread.thread_setPriority(ThreadPriority::Max);
-	testThread.thread_launch();
+	assert!(testThread.thread_launch());
 
-	sleep(Duration::from_millis(150));
-
-	assert_eq!(boolean.load(Ordering::Relaxed), true);
+	wait_until(Duration::from_secs(5), || boolean.load(Ordering::Relaxed));
+	testThread.wait().unwrap();
 }
+
 #[test]
 fn delayable_refused_filter_does_not_arm() {
 	let count = Arc::new(AtomicU32::new(0));
