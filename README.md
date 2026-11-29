@@ -10,11 +10,16 @@ making it ideal for scenarios where precise timing or controlled thread reuse is
 ## Features
 
 - **Singleton Thread Execution**: Ensures that only one thread instance runs at a time, via :
-	- `thread_launch()`: Attempt to (re)launch the thread while ensuring that only a single thread instance is running.
-	- `thread_launch_delayabe()`: Same as `thread_launch()` but if the thread is already running, mark the singleton to run one additional time (do not stack).
+	- `thread_launch()`: Attempt to (re)launch the thread while ensuring that only a single thread instance is running. Returns `true` if it was launched.
+	- `thread_launch_delayable()`: Same as `thread_launch()` but if the thread is already running, mark the singleton to run one additional time (do not stack).
+- **Launch filter**: `newFiltered()` takes a second closure, called before each launch (only when the thread is not running); the launch happens only if it returns `true`.
 - **Flexible Rerun Control**:
     - `duration_set()` or `duration_setFPS()`: Specify a minimum time interval between successive thread executions (default: 1 ns, can be changed dynamically).
     - `loop_set()`: Set the thread to continuously run the singleton (loop, can be changed dynamically)
+    - `wait()`: Stop looping and wait for the thread to finish.
+- **Thread settings**: `thread_setName()` / `thread_getName()`, and `thread_setPriority()` with the `thread_priority` feature.
+
+Closures only need to be `FnMut + Send + 'static`; `SingletonThread` itself is `Send + Sync`.
 
 ## Getting Started
 
@@ -22,13 +27,18 @@ making it ideal for scenarios where precise timing or controlled thread reuse is
 
 ```toml
 [dependencies]
-singletonThread = "2.1"
+singletonThread = "3.0"
 ```
+
+Upgrading from 2.x: see the migration notes in [CHANGELOG.md](CHANGELOG.md).
 
 ### features
 
 * thread_priority : allow setting thread priority via `thread-priority` crate
-* drop : active auto waiting for thread to finish before dropping (ignore wait error)
+* drop : when dropped, also wait for the thread to finish (blocking, ignore wait error)
+
+When a `SingletonThread` is dropped, its thread always stops looping (a pending delayed run is cancelled) and ends after its current run.
+Without the `drop` feature the drop does not block; with it, the drop waits for the thread to finish.
 
 ## Example Usage
 
@@ -37,14 +47,21 @@ To see the library in use, check out the test cases provided: [tests.rs](https:/
 Below is a brief example showcasing the usage of the library:
 
 ```rust
+use singletonThread::SingletonThread;
+
 fn main() 
 { 
+	let mut count = 0;
 	let mut test_thread = SingletonThread::new(move || {
-		println!("Running my function in a thread!");
+		count += 1;
+		println!("Running my function in a thread! ({count})");
 	});
 
 	// Launch the thread.
 	test_thread.thread_launch();
+
+	// Wait for it to finish.
+	test_thread.wait().unwrap();
 }
 ```
 

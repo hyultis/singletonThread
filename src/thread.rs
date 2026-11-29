@@ -1,20 +1,20 @@
 use std::thread::JoinHandle;
-#[cfg(not(feature = "thread-priority"))]
+#[cfg(not(feature = "thread_priority"))]
 use std::thread::Builder;
-#[cfg(feature = "thread-priority")]
+#[cfg(feature = "thread_priority")]
 use thread_priority::{ThreadBuilder, ThreadPriorityValue, ThreadPriority};
 
 pub struct Thread
 {
 	_name: Option<String>,
-	#[cfg(feature = "thread-priority")]
+	#[cfg(feature = "thread_priority")]
 	_inner: ThreadPriority,
 }
 
 impl Thread
 {
-	#[cfg(not(feature = "thread-priority"))]
-	pub(crate) fn build(&self, func: impl FnOnce() + Send + Sync + 'static ) -> std::io::Result<JoinHandle<()>>
+	#[cfg(not(feature = "thread_priority"))]
+	pub(crate) fn build(&self, func: impl FnOnce() + Send + 'static ) -> std::io::Result<JoinHandle<()>>
 	{
 		let mut thread = Builder::new();
 		if let Some(name) = &self._name
@@ -25,8 +25,8 @@ impl Thread
 		return thread.spawn(func);
 	}
 
-	#[cfg(feature = "thread-priority")]
-	pub(crate) fn build(&self, func: impl FnOnce() + Send + Sync + 'static ) -> std::io::Result<JoinHandle<()>>
+	#[cfg(feature = "thread_priority")]
+	pub(crate) fn build(&self, func: impl FnOnce() + Send + 'static ) -> std::io::Result<JoinHandle<()>>
 	{
 		let mut thread = ThreadBuilder::default();
 		if let Some(name) = &self._name
@@ -37,7 +37,7 @@ impl Thread
 		return thread.spawn(|_|func());
 	}
 
-	#[cfg(feature = "thread-priority")]
+	#[cfg(feature = "thread_priority")]
 	pub(crate) fn priority_set(&mut self, priority: ThreadPriority)
 	{
 		self._inner = priority;
@@ -53,10 +53,10 @@ impl Thread
 impl Default for Thread
 {
 	fn default() -> Self {
-		#[cfg(not(feature = "thread-priority"))]
+		#[cfg(not(feature = "thread_priority"))]
 		return Thread { _name: None };
 
-		#[cfg(feature = "thread-priority")]
+		#[cfg(feature = "thread_priority")]
 		return Thread {
 			_name: None,
 			_inner: ThreadPriority::Crossplatform(ThreadPriorityValue::default())

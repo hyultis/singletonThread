@@ -1,7 +1,8 @@
 [package]
 name = "singletonThread"
-version = "2.1.0"
+version = "3.0.0"
 edition = "2024"
+rust-version = "1.97"
 authors = ["Hyultis <hyultis@gmail.com>"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -9,10 +10,11 @@ repository = "https://github.com/hyultis/singletonThread"
 keywords = ["singleton","thread"]
 categories = ["data-structures"]
 description = "thread in a singleton"
+include = ["/src/**", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-*"]
 
 [features]
 default = []
-thread_priority = ["thread-priority"]
+thread_priority = ["dep:thread-priority"]
 drop = []
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -20,3 +22,6 @@ drop = []
 [dependencies]
 parking_lot = "0.12"
 thread-priority = {  version = "2.1.0", optional = true}
+
+[package.metadata.docs.rs]
+all-features = true
