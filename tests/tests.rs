@@ -190,3 +190,63 @@ fn priority() {
 
 	assert_eq!(boolean.load(Ordering::Relaxed), true);
 }
+#[test]
+fn delayable_refused_filter_does_not_arm() {
+	let count = Arc::new(AtomicU32::new(0));
+	let countInThread = count.clone();
+	let allow = Arc::new(AtomicBool::new(false));
+	let allowInFilter = allow.clone();
+	let mut testThread = SingletonThread::newFiltered(move || {
+		countInThread.fetch_add(1, Ordering::SeqCst);
+	}, move || allowInFilter.load(Ordering::SeqCst));
+
+	// nothing running and the filter refuses: no delayed run must be kept
+	assert!(!testThread.thread_launch_delayable());
+	allow.store(true, Ordering::SeqCst);
+	assert!(testThread.thread_launch());
+	wait_until(Duration::from_secs(5), || count.load(Ordering::SeqCst) >= 1);
+	sleep(Duration::from_millis(50));
+	testThread.wait().unwrap();
+	assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn delayable_never_lost() {
+	// each round: one launch + one delayable request = exactly 2 runs,
+	// whether the request was delayed or launched immediately
+	let count = Arc::new(AtomicU32::new(0));
+	let countInThread = count.clone();
+	let mut testThread = SingletonThread::new(move || {
+		countInThread.fetch_add(1, Ordering::SeqCst);
+	});
+
+	for round in 1..=5000u32
+	{
+		wait_until(Duration::from_secs(5), || testThread.thread_launch());
+		// jitter so the request lands at varying points of the thread's end of run
+		let jitter = Instant::now();
+		while (jitter.elapsed() < Duration::from_nanos(((round * 37) % 200) as u64 * 250)) {}
+		testThread.thread_launch_delayable();
+		wait_until(Duration::from_secs(2), || count.load(Ordering::SeqCst) >= round * 2);
+		assert_eq!(count.load(Ordering::SeqCst), round * 2, "extra run at round {}", round);
+	}
+	testThread.wait().unwrap();
+	assert_eq!(count.load(Ordering::SeqCst), 10000);
+}
+
+#[test]
+fn relaunch_after_panic() {
+	let count = Arc::new(AtomicU32::new(0));
+	let countInThread = count.clone();
+	let mut testThread = SingletonThread::new(move || {
+		if (countInThread.fetch_add(1, Ordering::SeqCst) == 0)
+		{
+			panic!("expected test panic");
+		}
+	});
+
+	assert!(testThread.thread_launch());
+	wait_until(Duration::from_secs(5), || testThread.thread_launch());
+	wait_until(Duration::from_secs(5), || count.load(Ordering::SeqCst) == 2);
+	testThread.wait().unwrap();
+}

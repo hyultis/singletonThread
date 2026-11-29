@@ -17,6 +17,9 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **[Breaking]** `duration_setFPS()` now takes a `u32` (was `u8`, capped at 255 fps). The interval is computed in nanoseconds (60 fps = 16.666 ms instead of a truncated 16 ms); `0` is treated as 1 fps.
 - **[Breaking]** The priority feature is now only `thread_priority`: the implicit `thread-priority` feature is gone (`dep:` syntax).
 
+### Fixed
+- `thread_launch_delayable()` could lose the delayed run when the thread was finishing at the same moment; the pending run then stayed armed and caused an extra run on the next launch. The stop decision of the thread and the delay/launch decision now share the same lock.
+- `thread_launch_delayable()` no longer arms a delayed run when nothing is running and the filter refuses the launch (it caused an extra run on the next launch).
 ### Migration from 2.x
 - `thread_launch_delayabe()` → `thread_launch_delayable()` (the return value can be ignored).
 - `thread_getName()`: the result is now an `Option<&str>`; use `.map(str::to_string)` if you need an owned `Option<String>`.

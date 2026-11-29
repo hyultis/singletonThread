@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 #[cfg(feature = "thread_priority")]
 use thread_priority::{ThreadPriority, ThreadPriorityValue};
-use crate::r#loop::Loop;
+use crate::r#loop::{Loop, LoopState};
 use crate::thread::Thread;
 
 type MainFn = Box<dyn FnMut() + Send + 'static>;
@@ -29,7 +29,7 @@ pub struct SingletonThread
 	// the Mutex only keeps SingletonThread `Sync`; it is accessed through `get_mut()`, never locked
 	_filterPrefunc: Mutex<FilterFn>,
 	_durationmin: Arc<Mutex<Duration>>,
-	_loop: Arc<Mutex<Loop>>,
+	_loop: Arc<Mutex<LoopState>>,
 }
 
 impl SingletonThread
@@ -53,7 +53,7 @@ impl SingletonThread
 			_threadFunc: Arc::new(Mutex::new(Box::new(mainFn))),
 			_filterPrefunc: Mutex::new(Box::new(filterFn)),
 			_durationmin: Arc::new(Mutex::new(Duration::from_nanos(1))),
-			_loop: Arc::new(Mutex::new(Loop::NO)),
+			_loop: Arc::new(Mutex::new(LoopState { mode: Loop::NO, running: false })),
 		};
 	}
 
@@ -90,7 +90,7 @@ impl SingletonThread
 	/// set to false if you want to stop a looped thread that running.
 	pub fn loop_set(&mut self, canLoop: bool)
 	{
-		*self._loop.lock() = canLoop.into();
+		self._loop.lock().mode = canLoop.into();
 	}
 
 	/// set the name of the thread.
@@ -130,29 +130,22 @@ impl SingletonThread
 
 	fn internal_thread_launch(&mut self,delayable: bool) -> bool
 	{
-		let mut canLaunch = match &self._thread {
-			None => true,
-			Some(threadinfo) => {
-				threadinfo.is_finished()
-			}
-		};
-
-		if (canLaunch)
 		{
-			canLaunch = (self._filterPrefunc.get_mut())();
+			let mut state = self._loop.lock();
+			if (state.running)
+			{
+				// the thread checks `mode` under this lock before stopping: a delayed run set here is always seen
+				if delayable && let Loop::NO = state.mode
+				{
+					state.mode = Loop::ONE;
+				}
+				return false;
+			}
 		}
 
-		if (!canLaunch)
+		// not running: only this method (`&mut self`) can set `running` back to true
+		if (!(self._filterPrefunc.get_mut())())
 		{
-			if(delayable)
-			{
-				let mut tmp = self._loop.lock();
-				match *tmp
-				{
-					Loop::NO => {*tmp = Loop::ONE}
-					_ => {}
-				}
-			}
 			return false;
 		}
 
@@ -170,17 +163,25 @@ impl SingletonThread
 		{
 			innerthread.priority_set(self._threadPriority);
 		}
-		if let Ok(spawned) = innerthread.build(spawnfunc)
-		{
-			self._thread = Some(spawned);
-			return true;
-		}
 
-		return false;
+		self._loop.lock().running = true;
+		match innerthread.build(spawnfunc)
+		{
+			Ok(spawned) => {
+				// a previous thread may still be exiting: it will not run the function again, it is just detached
+				self._thread = Some(spawned);
+				return true;
+			}
+			Err(_) => {
+				self._loop.lock().running = false;
+				return false;
+			}
+		}
 	}
 
-	fn InternalThreadFunc(arced: Arc<Mutex<MainFn>>, arcloop: Arc<Mutex<Loop>>, durationtowait: Arc<Mutex<Duration>>)
+	fn InternalThreadFunc(arced: Arc<Mutex<MainFn>>, arcloop: Arc<Mutex<LoopState>>, durationtowait: Arc<Mutex<Duration>>)
 	{
+		let _panicGuard = PanicGuard(arcloop.clone());
 		loop
 		{
 			let instant = Instant::now();
@@ -196,15 +197,31 @@ impl SingletonThread
 				sleep(durationtowait - timeelapsed);
 			}
 
-			let mut tmp = arcloop.lock();
-			match *tmp
+			let mut state = arcloop.lock();
+			match state.mode
 			{
-				Loop::NO => {return;}
+				Loop::NO => {
+					state.running = false;
+					return;
+				}
 				Loop::ONE => {
-					*tmp=Loop::NO;
+					state.mode = Loop::NO;
 				}
 				Loop::YES => {}
 			}
+		}
+	}
+}
+
+/// mark the thread as stopped if the user function panics, so the singleton can be relaunched
+struct PanicGuard(Arc<Mutex<LoopState>>);
+
+impl Drop for PanicGuard
+{
+	fn drop(&mut self) {
+		if (std::thread::panicking())
+		{
+			self.0.lock().running = false;
 		}
 	}
 }
